@@ -1,0 +1,27 @@
+# Python & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+
+# macOS
+.DS_Store
+._*
+
+# Editors
+.idea/
+.vscode/
+
+# Test & cache artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local internal design notes
+调研与设计方案.md
+

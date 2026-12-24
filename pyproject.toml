@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zh-transcribe"
+version = "0.1.0"
+description = "Local Chinese audio/video transcription CLI for macOS (Apple Silicon) and AI Agents"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "funasr>=1.1.12",
+    "modelscope>=1.18.0",
+    "torch>=2.2.0",
+    "torchaudio>=2.2.0",
+    "pyyaml>=6.0.1",
+    "scikit-learn>=1.4.0",
+    "scipy>=1.12.0",
+]
+
+[project.scripts]
+transcribe = "zh_transcribe.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zh_transcribe"]

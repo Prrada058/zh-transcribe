@@ -1,0 +1,71 @@
+# 职场办公 / 商业会议领域词库（通过 --domain business 或 --domain all 挂载）
+
+# --- 职场与商业专有词汇（注入声学热词） ---
+颗粒度
+抓手
+排期
+对齐
+复盘
+闭环
+赋能
+方法论
+交付物
+招投标
+尽职调查
+尽调
+商业化
+私域流量
+公域流量
+转化率
+留存率
+客单价
+复购率
+毛利率
+净利率
+应收账款
+人效
+
+# --- 商业缩写与办公术语规范化映射（后处理精准替换） ---
+o k r -> OKR
+k p i -> KPI
+r o i -> ROI
+g m v -> GMV
+d a u -> DAU
+m a u -> MAU
+a r p u -> ARPU
+l t v -> LTV
+c a c -> CAC
+s a a s -> SaaS
+p a a s -> PaaS
+i a a s -> IaaS
+b 2 b -> B2B
+b 2 c -> B2C
+c 2 c -> C2C
+d 2 c -> D2C
+t o b -> ToB
+t o c -> ToC
+s o p -> SOP
+p r d -> PRD
+m v p -> MVP
+p o c -> PoC
+s l a -> SLA
+n d a -> NDA
+h c -> HC
+j d -> JD
+b p -> BP
+i p o -> IPO
+c e o -> CEO
+c t o -> CTO
+c f o -> CFO
+c o o -> COO
+c m o -> CMO
+v p -> VP
+p m o -> PMO
+h r -> HR
+h r b p -> HRBP
+q 1 -> Q1
+q 2 -> Q2
+q 3 -> Q3
+q 4 -> Q4
+p p t -> PPT
+excel -> Excel

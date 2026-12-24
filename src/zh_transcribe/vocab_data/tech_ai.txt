@@ -1,0 +1,117 @@
+# 互联网 / AI / 软件研发领域词库（通过 --domain tech 或 --domain all 挂载）
+
+# --- 易混专有中文词汇（注入声学热词） ---
+多模态
+智能体
+提示词
+思维链
+上下文窗口
+向量数据库
+注意力机制
+微调
+蒸馏
+量化推理
+知识图谱
+函数调用
+通义千问
+灰度发布
+容器化
+微服务
+幂等性
+熔断降级
+高并发
+联调
+压测
+回滚
+埋点
+
+# --- AI 与研发术语规范化映射（后处理精准替换 + 合格词条小写声学辅助） ---
+chat gpt -> ChatGPT
+chatgpt -> ChatGPT
+claude code -> Claude Code
+cloud code -> Claude Code
+claude -> Claude
+deep seek -> DeepSeek
+deepseek -> DeepSeek
+qwen -> Qwen
+gemini -> Gemini
+open ai -> OpenAI
+openai -> OpenAI
+anthropic -> Anthropic
+cursor -> Cursor
+codex -> Codex
+open claw -> OpenClaw
+openclaw -> OpenClaw
+antigravity -> Antigravity
+fun asr -> FunASR
+funasr -> FunASR
+paraformer -> Paraformer
+whisper -> Whisper
+model scope -> ModelScope
+modelscope -> ModelScope
+hugging face -> HuggingFace
+huggingface -> HuggingFace
+
+l l m -> LLM
+r a g -> RAG
+m c p -> MCP
+a g i -> AGI
+a p i -> API
+s d k -> SDK
+c l i -> CLI
+g u i -> GUI
+i d e -> IDE
+s s h -> SSH
+h t t p -> HTTP
+h t t p s -> HTTPS
+j s o n -> JSON
+y a m l -> YAML
+s q l -> SQL
+g p u -> GPU
+c p u -> CPU
+n p u -> NPU
+v r a m -> VRAM
+c i c d -> CI/CD
+
+token -> Token
+tokens -> Tokens
+agent -> Agent
+agents -> Agents
+prompt -> Prompt
+workflow -> Workflow
+skill -> Skill
+skills -> Skills
+git hub -> GitHub
+github -> GitHub
+git lab -> GitLab
+gitlab -> GitLab
+docker -> Docker
+k 8 s -> K8s
+kubernetes -> Kubernetes
+python -> Python
+type script -> TypeScript
+typescript -> TypeScript
+java script -> JavaScript
+javascript -> JavaScript
+rust -> Rust
+react -> React
+vue -> Vue
+next js -> Next.js
+nextjs -> Next.js
+node js -> Node.js
+nodejs -> Node.js
+py torch -> PyTorch
+pytorch -> PyTorch
+onnx -> ONNX
+mac os -> macOS
+macos -> macOS
+i o s -> iOS
+redis -> Redis
+my sql -> MySQL
+mysql -> MySQL
+postgre sql -> PostgreSQL
+postgresql -> PostgreSQL
+mongo db -> MongoDB
+mongodb -> MongoDB
+kafka -> Kafka
+nginx -> Nginx
