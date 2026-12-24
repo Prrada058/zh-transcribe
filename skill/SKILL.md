@@ -92,6 +92,7 @@ Default `stdout` is strictly a single JSON object:
 
 **Sandbox Notes**:
 - Once models are cached under `~/.cache/modelscope` (or `$ZH_TRANSCRIBE_MODEL_DIR`), `transcribe` runs **100% offline** with zero network requests.
-- Long recordings (30–120 min) can take 1–5 minutes on CPU; allow sufficient command timeout.
+- Long recordings (30–120 min) typically finish in ~1–3 minutes via default `--device auto` (`mps-hybrid` on Apple Silicon) or ~3–6 minutes on CPU fallback; allow sufficient command timeout.
+- In environments where Metal/MPS is unavailable (such as strict sandboxes), `transcribe` automatically falls back to batched CPU inference and selects a writable `NUMBA_CACHE_DIR`.
 - If your Agent runs inside a strict filesystem sandbox that blocks reading `~/.local/share/uv`, `~/.cache/modelscope`, or audio files outside the current workspace (such as `~/Downloads`), execute `transcribe` outside the sandbox (or request read access to those paths).
 - If exit code `3` reports missing local model cache, run `transcribe --download-models` once with network access enabled.

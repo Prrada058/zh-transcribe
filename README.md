@@ -16,6 +16,9 @@
   - 若同目录已存在非本工具生成的手写同名 `.md`（如手写会议议程），自动避让输出为 `<文件名>.transcript.md`（即使传 `--force` 也绝不覆盖用户原文档）；
   - 同目录并存 `周会.m4a` 与 `周会.mp4` 时自动补齐扩展名防冲突；
   - 基于「源文件指纹 + 参数词库指纹」双重校验：重复调用毫秒级秒回，修改 `--speakers` / `--hotwords` / `--domain` 或替换音频后自动重跑刷新。
+- **Apple Silicon 混合 MPS 加速 + CPU 批处理兜底**：
+  - 默认 `--device auto` 在有 MPS 的 Apple Silicon Mac 上自动启用 **混合加速**（`ASR + SPK` 走 MPS GPU，`VAD + Punc` 留 CPU），实测 M4 上 95 分钟会议仅需 **2 分 31 秒（37.9× 实时，峰值内存约 2.5 GB）**；
+  - 在屏蔽 Metal 的沙箱或无 MPS 环境下自动无感回退 `cpu`，并绕开 FunASR 默认 `device == "cpu"` 时强制 `batch_size = 0` 的限制，恢复 `batch_size_s=300` 批处理。
 - **AI Agent 原生契约**：
   - 底层隔离文件描述符 `fd 1`，默认模式下无论成功、缓存命中或异常报错，`stdout` **始终输出单一合法 JSON**；
   - 正文采用**同行紧凑对话式**排版，单次 `rg` / `grep` 命中即可同时获取说话人、时间戳与上下文；
@@ -94,7 +97,7 @@ transcribe [input_path...] [options]
 | `-f`, `--force` | `False` | 忽略缓存强制重跑（遇到非本工具手写 `.md` 仍自动避让不覆盖） |
 | `-r`, `--recursive` | `False` | 传入目录时递归扫描子目录 |
 | `--stdout` | `False` | 单文件管道模式：不落盘，直接向 `stdout` 输出 Markdown 全文 |
-| `--device cpu\|mps` | `cpu` | 推理设备（默认 `cpu` + 自动匹配 Apple Silicon 物理性能核线程数） |
+| `--device auto\|cpu\|mps` | `auto` | 推理设备：`auto` 在 Apple Silicon 有 MPS 时自动启用混合模式（`ASR/SPK=mps, VAD/Punc=cpu`），无 MPS 时自动回退启用批处理的 `cpu`；也可显式指定 `cpu` 或 `mps`（若 MPS 不可用则自动降级 `cpu`） |
 | `--download-models` | `False` | 预下载并校验本地 FunASR 四组件模型，输出 JSON 状态后退出 |
 | `-q`, `--quiet` | `False` | 静默 `stderr` 阶段进度日志 |
 | `--verbose` | `False` | 在 `stderr` 输出模型加载与详细调试信息 |
@@ -174,6 +177,38 @@ engine: funasr/seaco-paraformer-large+cam++
 
 ---
 
+## 性能实测与设备策略
+
+以下数据实测于 **Apple M4（4P + 6E 共 10 核，16 GB 统一内存）**，FunASR 1.4.30 / PyTorch 2.16.0。
+
+### 1. 全量长录音端到端对比（95 分 25 秒会议，含 ffmpeg / 加载 / 热词 / 写盘）
+
+| 模式 | 总耗时 | 实时倍速 | 识别字数 | 说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| 优化前默认（`cpu`, `batch=1`） | 391.04s（6 分 31 秒） | 14.6× | 29,426 | FunASR 在 CPU 下硬编码 `batch_size=0` |
+| **优化后默认（`mps-hybrid`）** | **150.86s（2 分 31 秒）** | **37.9×** | **29,426** | **提速 2.59×**，折合 1 小时录音约 **1 分 35 秒** |
+
+> 注：与纯 CPU 稿对比纯文本相似度为 **99.17%**；MPS 浮点微差偶发会导致极短发言在自动聚类时多拆段（如上述全量录音中 6 位 → 8 位），已知人数时建议传 `--speakers N`。
+
+### 2. 5 分钟活跃语音切片分阶段对比（不含热词）
+
+| 配置 | 总耗时 | 实时倍速 | VAD | ASR（调用次数） | Punc | SPK | 峰值内存 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `cpu`, 4 线程, `batch=1`（原默认） | 17.92s | 16.7× | 0.45s | 13.43s（29） | 0.58s | 3.39s | 2.68 GB |
+| `cpu`, 8 线程, `batch=1` | 34.85s | 8.6× | 0.46s | 28.33s（29） | 1.38s | 4.64s | 2.72 GB |
+| `cpu`, 4 线程, `batch=on`（新回退） | 10.75s | 27.9× | 0.42s | 6.43s（2） | 0.55s | 3.26s | 3.09 GB |
+| `mps-full`（4 模型全走 GPU） | 14.11s | 21.3× | **6.40s** | **2.46s（2）** | **2.24s** | **2.80s** | **2.42 GB** |
+| `mps-hybrid`（ASR=GPU，其余 CPU） | **9.59s** | **31.3×** | 0.52s | 5.00s\*（2） | 0.56s | 3.37s | 2.51 GB |
+
+> \* `mps-hybrid` 行包含首次触发 Metal 着色器编译的预热耗时；预热后同模型 ASR 约 **2.46s**。
+
+**为什么这么设计：**
+- **`VAD` 与 `Punc` 留 CPU**：实测 `FSMN-VAD` 在 MPS 上慢约 **15×**、`CT-Punc` 慢约 **4×**，留在 CPU 明显更快。
+- **保持性能核线程数（`hw.perflevel0.physicalcpu`）**：在 M4（4P + 6E）上强制拉到 8 线程反而会溢到能效核拖慢同步屏障（慢 1.4×–2×）。
+- **兼容与回退**：适用所有 Apple Silicon（M1–M4，统一内存峰值仅 ~2.5 GB）；Intel Mac 或屏蔽 Metal 的沙箱会自动降级为 `cpu (batch=on)`。若在极少数老机型/系统上遇到 MPS 算子兼容问题，可显式传 `--device cpu`。
+
+---
+
 ## 自定义词库维护
 
 首次运行后会自动创建 `~/.config/zh-transcribe/common.txt`，日常可随时向该文件追加常用人名、团队名或纠错规则（即时生效，且会自动触发新任务缓存更新）：
@@ -192,6 +227,8 @@ o k r -> OKR
 环境变量支持：
 - `ZH_TRANSCRIBE_CONFIG_DIR`：自定义用户配置目录（默认 `~/.config/zh-transcribe`）
 - `ZH_TRANSCRIBE_MODEL_DIR`：自定义本地模型缓存根目录（默认读取 `$MODELSCOPE_CACHE` 或 `~/.cache/modelscope`）
+- `ZH_TRANSCRIBE_CPU_BATCH`：设为 `0` 可关闭 CPU 批处理补丁（默认启用）
+- `NUMBA_CACHE_DIR`：可选；未设置时自动探测首个可写目录（`~/.cache/zh-transcribe/numba` → `$TMPDIR` → `/tmp`），避免只读沙箱下说话人聚类失败
 
 ---
 

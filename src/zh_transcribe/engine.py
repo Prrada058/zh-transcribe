@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import inspect
 import logging
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 from typing import Any, Iterator
 
 MODEL_SPECS: dict[str, tuple[str, str]] = {
@@ -238,10 +241,46 @@ def download_all_models(verbose: bool = False, log_fn: Any = None) -> dict[str, 
     return resolved_paths
 
 
+_CPU_BATCH_PATCHED = False
+
+
+def _enable_cpu_batching(auto_model_module: Any) -> bool:
+    """Bypass FunASR's hardcoded CPU batch_size=0 override so batch_size_s works on Apple Silicon."""
+    global _CPU_BATCH_PATCHED
+    if _CPU_BATCH_PATCHED or os.environ.get("ZH_TRANSCRIBE_CPU_BATCH") == "0":
+        return _CPU_BATCH_PATCHED
+
+    method = getattr(auto_model_module.AutoModel, "inference_with_vad", None)
+    if method is None:
+        return False
+
+    try:
+        orig_src = inspect.getsource(method)
+    except (OSError, TypeError):
+        return False
+
+    pattern = re.compile(r'if kwargs\["device"\] == "cpu":\r?\n([ \t]+)batch_size = 0\b')
+    patched_src, count = pattern.subn(r"if False:\n\1batch_size = 0", orig_src, count=1)
+    if count != 1:
+        return False
+    try:
+        namespace = dict(vars(auto_model_module))
+        exec(textwrap.dedent(patched_src), namespace)
+        patched_fn = namespace.get("inference_with_vad")
+        if callable(patched_fn):
+            auto_model_module.AutoModel.inference_with_vad = patched_fn
+            _CPU_BATCH_PATCHED = True
+            return True
+    except Exception:
+        return False
+    return False
+
+
 class TranscriptionEngine:
     """Lazy-initialized FunASR pipeline supporting zero-network startup once models are cached."""
 
-    def __init__(self, device: str = "cpu", verbose: bool = False, log_fn: Any = None) -> None:
+    def __init__(self, device: str = "auto", verbose: bool = False, log_fn: Any = None) -> None:
+        self.requested_device = device
         self.device = device
         self.verbose = verbose
         self.log_fn = log_fn
@@ -295,13 +334,10 @@ class TranscriptionEngine:
         _configure_quiet_env(self.verbose)
         comp_paths = self._resolve_component_paths(diarize=diarize)
 
-        if self.log_fn:
-            mode_label = "ASR+VAD+Punc+CAM++" if diarize else "ASR+VAD+Punc (single-speaker)"
-            self.log_fn(f"[engine] Loading FunASR pipeline ({mode_label}, device={self.device}, threads={self.ncpu})...")
-
         try:
             with isolate_stdout(verbose=self.verbose):
                 import torch
+                import funasr.auto.auto_model as auto_model_mod
                 from funasr import AutoModel
 
                 if not self.verbose:
@@ -313,14 +349,48 @@ class TranscriptionEngine:
                     # Disable oneDNN JIT primitives on macOS ARM64 (prevents _VF.lstm primitive errors in sandboxes)
                     torch.backends.mkldnn.enabled = False
 
-                if self.device == "cpu":
-                    torch.set_num_threads(self.ncpu)
+                mps_available = bool(
+                    sys.platform == "darwin"
+                    and hasattr(torch.backends, "mps")
+                    and torch.backends.mps.is_available()
+                )
+                if self.requested_device == "auto":
+                    effective_device = "mps" if mps_available else "cpu"
+                elif self.requested_device == "mps" and not mps_available:
+                    effective_device = "cpu"
+                else:
+                    effective_device = self.requested_device
+
+                self.device = effective_device
+                torch.set_num_threads(self.ncpu)
+
+                if effective_device == "cpu":
+                    batched = _enable_cpu_batching(auto_model_mod)
+                else:
+                    batched = True
+
+                # Benchmark-proven Apple Silicon split: ASR+SPK on MPS, VAD+Punc on CPU
+                vad_device = "cpu"
+                punc_device = "cpu"
+                spk_device = effective_device
+
+                if self.log_fn:
+                    mode_label = "ASR+VAD+Punc+CAM++" if diarize else "ASR+VAD+Punc (single-speaker)"
+                    if effective_device == "mps":
+                        dev_label = "mps-hybrid (ASR/SPK=mps, VAD/Punc=cpu)" if diarize else "mps-hybrid (ASR=mps, VAD/Punc=cpu)"
+                    else:
+                        dev_label = f"cpu (batch={'on' if batched else 'off'})"
+                    self.log_fn(
+                        f"[engine] Loading FunASR pipeline ({mode_label}, device={dev_label}, threads={self.ncpu})..."
+                    )
 
                 init_kwargs: dict[str, Any] = {
                     "model": comp_paths["asr"],
                     "vad_model": comp_paths["vad"],
                     "punc_model": comp_paths["punc"],
-                    "device": self.device,
+                    "vad_kwargs": {"device": vad_device, "ncpu": self.ncpu},
+                    "punc_kwargs": {"device": punc_device, "ncpu": self.ncpu},
+                    "device": effective_device,
                     "ncpu": self.ncpu,
                     "disable_update": True,
                     "disable_pbar": True,
@@ -328,6 +398,7 @@ class TranscriptionEngine:
                 }
                 if diarize:
                     init_kwargs["spk_model"] = comp_paths["spk"]
+                    init_kwargs["spk_kwargs"] = {"device": spk_device, "ncpu": self.ncpu}
                     init_kwargs["max_num_spks"] = 10
 
                 pipeline = AutoModel(**init_kwargs)

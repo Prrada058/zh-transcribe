@@ -120,9 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--device",
-        choices=("cpu", "mps"),
-        default="cpu",
-        help="Inference device (default: cpu with Apple Silicon performance-core threading)",
+        choices=("auto", "cpu", "mps"),
+        default="auto",
+        help="Inference device (default: auto; uses MPS hybrid on Apple Silicon when available, batched CPU fallback otherwise)",
     )
     parser.add_argument(
         "--download-models",

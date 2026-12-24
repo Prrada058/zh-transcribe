@@ -16,7 +16,7 @@ from zh_transcribe.cache import (
     compute_source_fingerprint,
     resolve_output_plan,
 )
-from zh_transcribe.engine import _ensure_writable_numba_cache, find_cached_model_dir
+from zh_transcribe.engine import _enable_cpu_batching, _ensure_writable_numba_cache, find_cached_model_dir
 from zh_transcribe.formatter import render_transcript
 from zh_transcribe.vocab import load_vocabulary, parse_domains
 
@@ -187,6 +187,26 @@ class ModelCacheLayoutTests(unittest.TestCase):
             chosen = _ensure_writable_numba_cache()
             self.assertEqual(chosen, Path("/custom/numba"))
             self.assertEqual(os.environ.get("NUMBA_CACHE_DIR"), "/custom/numba")
+
+    def test_cpu_batching_patch_is_idempotent_and_safe(self) -> None:
+        import types
+        import zh_transcribe.engine as eng
+
+        class FakeAutoModel:
+            def inference_with_vad(self, kwargs):
+                batch_size = 300
+                if kwargs["device"] == "cpu":
+                    batch_size = 0
+                return batch_size
+
+        fake_mod = types.SimpleNamespace(AutoModel=FakeAutoModel)
+        with (
+            mock.patch.object(eng, "_CPU_BATCH_PATCHED", False),
+            mock.patch.dict(os.environ, {"ZH_TRANSCRIBE_CPU_BATCH": ""}, clear=False),
+        ):
+            self.assertTrue(_enable_cpu_batching(fake_mod))
+            self.assertEqual(FakeAutoModel().inference_with_vad({"device": "cpu"}), 300)
+            self.assertTrue(_enable_cpu_batching(fake_mod))
 
 
 if __name__ == "__main__":
