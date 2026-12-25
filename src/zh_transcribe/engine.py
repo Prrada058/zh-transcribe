@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from typing import Any, Iterator
 
 MODEL_SPECS: dict[str, tuple[str, str]] = {
@@ -242,6 +243,149 @@ def download_all_models(verbose: bool = False, log_fn: Any = None) -> dict[str, 
 
 
 _CPU_BATCH_PATCHED = False
+_PROGRESS_HOOK_INSTALLED = False
+
+
+def _fmt_duration_short(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+class _PipelineProgressTracker:
+    """Emit newline-delimited stage and batch progress updates to log_fn (stderr) without touching stdout."""
+
+    def __init__(self, log_fn: Any, diarize: bool, min_interval_sec: float = 2.0) -> None:
+        self.log_fn = log_fn
+        self.diarize = diarize
+        self.min_interval_sec = min_interval_sec
+        self.t0 = time.perf_counter()
+        self.total_segs: int | None = None
+        self.done_segs = 0
+        self.asr_batches = 0
+        self.asr_started = False
+        self.last_asr_emit = 0.0
+
+    def _emit(self, msg: str) -> None:
+        try:
+            self.log_fn(f"[progress] {msg}")
+        except Exception:
+            pass
+
+    def on_stage_start(self, stage: str) -> None:
+        if stage == "vad":
+            self._emit("VAD 语音分段中...")
+        elif stage == "asr" and not self.asr_started:
+            self.asr_started = True
+            label = "ASR + 声纹提取" if self.diarize else "ASR 识别"
+            self._emit(f"{label}中...")
+        elif stage == "punc":
+            self._emit("标点恢复中（CT-Punc）...")
+        elif stage == "cluster":
+            self._emit("说话人聚类中（CAM++）...")
+
+    def on_stage_end(self, stage: str, stage_sec: float, input_arg: Any = None, result: Any = None) -> None:
+        now = time.perf_counter()
+        elapsed = now - self.t0
+        if stage == "vad":
+            try:
+                segs = (result[0] or {}).get("value") if isinstance(result, list) and result else None
+                if isinstance(segs, list):
+                    self.total_segs = len(segs)
+                    speech_sec = sum(max(0, int(s[1]) - int(s[0])) for s in segs if len(s) >= 2) / 1000.0
+                    self._emit(
+                        f"VAD 完成：共 {self.total_segs} 段，有效语音 {_fmt_duration_short(speech_sec)}（{stage_sec:.1f}s）"
+                    )
+                    return
+            except Exception:
+                pass
+            self._emit(f"VAD 完成（{stage_sec:.1f}s）")
+        elif stage == "asr":
+            batch_len = len(input_arg) if isinstance(input_arg, (list, tuple)) else 1
+            self.asr_batches += 1
+            self.done_segs += batch_len
+            label = "ASR + 声纹提取" if self.diarize else "ASR 识别"
+            is_last = self.total_segs is not None and self.done_segs >= self.total_segs
+            if not is_last and (now - self.last_asr_emit) < self.min_interval_sec:
+                return
+            self.last_asr_emit = now
+            if self.total_segs and self.total_segs > 0:
+                shown = min(self.done_segs, self.total_segs)
+                pct = int(round(100.0 * shown / self.total_segs))
+                self._emit(
+                    f"{label}：{shown}/{self.total_segs} 段（{pct}%，第 {self.asr_batches} 批，已耗时 {elapsed:.1f}s）"
+                )
+            else:
+                self._emit(f"{label}：已完成第 {self.asr_batches} 批（已耗时 {elapsed:.1f}s）")
+        elif stage == "punc":
+            self._emit(f"标点恢复完成（{stage_sec:.1f}s）")
+        elif stage == "cluster":
+            self._emit(f"说话人聚类完成（{stage_sec:.1f}s）")
+
+
+def _install_progress_hooks(auto_model_mod: Any, pipeline: Any) -> None:
+    """Install lightweight re-entrant hooks on FunASR inference/clustering to report per-stage progress."""
+    global _PROGRESS_HOOK_INSTALLED
+    if not _PROGRESS_HOOK_INSTALLED:
+        orig_inference = auto_model_mod.AutoModel.inference
+
+        def _tracked_inference(self: Any, *args: Any, **kw: Any) -> Any:
+            tracker: _PipelineProgressTracker | None = getattr(self, "_zh_progress_tracker", None)
+            if tracker is None:
+                return orig_inference(self, *args, **kw)
+            model_obj = kw.get("model")
+            if model_obj is getattr(self, "vad_model", object()):
+                stage = "vad"
+            elif model_obj is getattr(self, "punc_model", object()):
+                stage = "punc"
+            elif model_obj is getattr(self, "spk_model", object()):
+                return orig_inference(self, *args, **kw)
+            elif model_obj is getattr(self, "model", object()):
+                stage = "asr"
+            else:
+                return orig_inference(self, *args, **kw)
+
+            try:
+                tracker.on_stage_start(stage)
+            except Exception:
+                pass
+            t_start = time.perf_counter()
+            res = orig_inference(self, *args, **kw)
+            try:
+                input_arg = args[0] if args else kw.get("input")
+                tracker.on_stage_end(stage, time.perf_counter() - t_start, input_arg=input_arg, result=res)
+            except Exception:
+                pass
+            return res
+
+        auto_model_mod.AutoModel.inference = _tracked_inference
+        _PROGRESS_HOOK_INSTALLED = True
+
+    cb_model = getattr(pipeline, "cb_model", None)
+    if cb_model is not None and not getattr(cb_model, "_zh_cluster_hooked", False):
+        orig_forward = cb_model.forward
+
+        def _tracked_cluster_forward(*args: Any, **kw: Any) -> Any:
+            tracker: _PipelineProgressTracker | None = getattr(pipeline, "_zh_progress_tracker", None)
+            if tracker is None:
+                return orig_forward(*args, **kw)
+            try:
+                tracker.on_stage_start("cluster")
+            except Exception:
+                pass
+            t_start = time.perf_counter()
+            res = orig_forward(*args, **kw)
+            try:
+                tracker.on_stage_end("cluster", time.perf_counter() - t_start)
+            except Exception:
+                pass
+            return res
+
+        cb_model.forward = _tracked_cluster_forward
+        cb_model._zh_cluster_hooked = True
 
 
 def _enable_cpu_batching(auto_model_module: Any) -> bool:
@@ -274,6 +418,20 @@ def _enable_cpu_batching(auto_model_module: Any) -> bool:
     except Exception:
         return False
     return False
+
+
+def _resolve_cpu_threads(perf_cores: int, effective_device: str) -> int:
+    """Resolve PyTorch/OpenMP thread count, respecting ZH_TRANSCRIBE_THREADS and capping Apple Silicon contention."""
+    raw = os.environ.get("ZH_TRANSCRIBE_THREADS", "").strip()
+    if raw.isdigit():
+        val = int(raw)
+        if val >= 1:
+            return val
+    # On Apple Silicon (both M-base and Pro/Max), >2 OpenMP threads compete with Accelerate/AMX
+    # and add sync-barrier overhead on lightweight models (CT-Punc, FSMN-VAD, CAM++).
+    if sys.platform == "darwin":
+        return min(perf_cores, 2)
+    return perf_cores
 
 
 class TranscriptionEngine:
@@ -362,7 +520,8 @@ class TranscriptionEngine:
                     effective_device = self.requested_device
 
                 self.device = effective_device
-                torch.set_num_threads(self.ncpu)
+                cpu_threads = _resolve_cpu_threads(self.ncpu, effective_device)
+                torch.set_num_threads(cpu_threads)
 
                 if effective_device == "cpu":
                     batched = _enable_cpu_batching(auto_model_mod)
@@ -381,27 +540,28 @@ class TranscriptionEngine:
                     else:
                         dev_label = f"cpu (batch={'on' if batched else 'off'})"
                     self.log_fn(
-                        f"[engine] Loading FunASR pipeline ({mode_label}, device={dev_label}, threads={self.ncpu})..."
+                        f"[engine] Loading FunASR pipeline ({mode_label}, device={dev_label}, threads={cpu_threads})..."
                     )
 
                 init_kwargs: dict[str, Any] = {
                     "model": comp_paths["asr"],
                     "vad_model": comp_paths["vad"],
                     "punc_model": comp_paths["punc"],
-                    "vad_kwargs": {"device": vad_device, "ncpu": self.ncpu},
-                    "punc_kwargs": {"device": punc_device, "ncpu": self.ncpu},
+                    "vad_kwargs": {"device": vad_device, "ncpu": cpu_threads},
+                    "punc_kwargs": {"device": punc_device, "ncpu": cpu_threads},
                     "device": effective_device,
-                    "ncpu": self.ncpu,
+                    "ncpu": cpu_threads,
                     "disable_update": True,
                     "disable_pbar": True,
                     "disable_log": not self.verbose,
                 }
                 if diarize:
                     init_kwargs["spk_model"] = comp_paths["spk"]
-                    init_kwargs["spk_kwargs"] = {"device": spk_device, "ncpu": self.ncpu}
+                    init_kwargs["spk_kwargs"] = {"device": spk_device, "ncpu": cpu_threads}
                     init_kwargs["max_num_spks"] = 10
 
                 pipeline = AutoModel(**init_kwargs)
+                _install_progress_hooks(auto_model_mod, pipeline)
                 if not self.verbose:
                     logging.getLogger().setLevel(logging.ERROR)
         except Exception as exc:
@@ -432,17 +592,26 @@ class TranscriptionEngine:
         elif speakers is not None and speakers >= 2:
             gen_kwargs["preset_spk_num"] = speakers
 
+        def _run_generate(kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+            tracker = _PipelineProgressTracker(log_fn=self.log_fn, diarize=diarize) if self.log_fn else None
+            pipeline._zh_progress_tracker = tracker
+            try:
+                with isolate_stdout(verbose=self.verbose):
+                    return pipeline.generate(**kwargs)
+            finally:
+                pipeline._zh_progress_tracker = None
+
         try:
-            with isolate_stdout(verbose=self.verbose):
-                return pipeline.generate(**gen_kwargs)
+            return _run_generate(gen_kwargs)
         except Exception as exc:
             # Fallback if preset_spk_num clustering fails on very short recordings (< N utterances)
             if diarize and "preset_spk_num" in gen_kwargs:
+                if self.log_fn:
+                    self.log_fn("[progress] 指定说话人数聚类失败，回退自动检测重试...")
                 fallback_kwargs = dict(gen_kwargs)
                 fallback_kwargs.pop("preset_spk_num", None)
                 try:
-                    with isolate_stdout(verbose=self.verbose):
-                        return pipeline.generate(**fallback_kwargs)
+                    return _run_generate(fallback_kwargs)
                 except Exception as retry_exc:
                     raise ModelEngineError(f"FunASR inference failed: {retry_exc}") from retry_exc
             raise ModelEngineError(f"FunASR inference failed: {exc}") from exc

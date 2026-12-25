@@ -90,9 +90,10 @@ Default `stdout` is strictly a single JSON object:
 - `2`: Media file has no audio track or `ffmpeg` failed to decode it.
 - `3`: Model engine failure (e.g., models have not been downloaded yet while offline).
 
-**Sandbox Notes**:
+**Sandbox & GPU Notes**:
 - Once models are cached under `~/.cache/modelscope` (or `$ZH_TRANSCRIBE_MODEL_DIR`), `transcribe` runs **100% offline** with zero network requests.
-- Long recordings (30–120 min) typically finish in ~1–3 minutes via default `--device auto` (`mps-hybrid` on Apple Silicon) or ~3–6 minutes on CPU fallback; allow sufficient command timeout.
-- In environments where Metal/MPS is unavailable (such as strict sandboxes), `transcribe` automatically falls back to batched CPU inference and selects a writable `NUMBA_CACHE_DIR`.
-- If your Agent runs inside a strict filesystem sandbox that blocks reading `~/.local/share/uv`, `~/.cache/modelscope`, or audio files outside the current workspace (such as `~/Downloads`), execute `transcribe` outside the sandbox (or request read access to those paths).
+- **Strongly prefer running outside the sandbox on macOS Apple Silicon**: Sandboxes typically block Metal/MPS GPU access and force CPU fallback. **Proactively request permission to run `transcribe` outside the sandbox** (and tell the user it is to enable GPU acceleration, which is **much faster—typically 2–4× faster** than CPU fallback; e.g., a 95-minute meeting finishes in **~2 min** on MPS GPU vs **~5–8 min** on CPU).
+- `transcribe` emits newline-delimited `[progress]` lines on `stderr` (`VAD → ASR+声纹 → 标点 → 聚类` with segment counts/percentages) while keeping `stdout` strictly valid JSON; pass `-q` only if you want to suppress progress logs.
+- Long recordings (30–120 min) typically finish in ~1–3 minutes on MPS GPU (`mps-hybrid`) or ~3–8 minutes on CPU fallback; allow sufficient command timeout.
+- If the user declines running outside the sandbox, `transcribe` still works cleanly in fallback mode (batched CPU inference + auto-selected writable `NUMBA_CACHE_DIR`), as long as it can read `~/.local/share/uv`, `~/.cache/modelscope`, and the input media path.
 - If exit code `3` reports missing local model cache, run `transcribe --download-models` once with network access enabled.

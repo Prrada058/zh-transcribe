@@ -16,7 +16,13 @@ from zh_transcribe.cache import (
     compute_source_fingerprint,
     resolve_output_plan,
 )
-from zh_transcribe.engine import _enable_cpu_batching, _ensure_writable_numba_cache, find_cached_model_dir
+from zh_transcribe.engine import (
+    _PipelineProgressTracker,
+    _enable_cpu_batching,
+    _ensure_writable_numba_cache,
+    _resolve_cpu_threads,
+    find_cached_model_dir,
+)
 from zh_transcribe.formatter import render_transcript
 from zh_transcribe.vocab import load_vocabulary, parse_domains
 
@@ -207,6 +213,48 @@ class ModelCacheLayoutTests(unittest.TestCase):
             self.assertTrue(_enable_cpu_batching(fake_mod))
             self.assertEqual(FakeAutoModel().inference_with_vad({"device": "cpu"}), 300)
             self.assertTrue(_enable_cpu_batching(fake_mod))
+
+    def test_progress_tracker_emits_clean_stage_lines(self) -> None:
+        logs: list[str] = []
+        tracker = _PipelineProgressTracker(log_fn=logs.append, diarize=True, min_interval_sec=0.0)
+        tracker.on_stage_start("vad")
+        tracker.on_stage_end("vad", 0.5, result=[{"value": [[0, 60000], [65000, 125000], [130000, 190000]]}])
+        tracker.on_stage_start("asr")
+        tracker.on_stage_end("asr", 1.2, input_arg=[b"a", b"b"])
+        tracker.on_stage_end("asr", 1.0, input_arg=[b"c"])
+        tracker.on_stage_start("punc")
+        tracker.on_stage_end("punc", 0.4)
+        tracker.on_stage_start("cluster")
+        tracker.on_stage_end("cluster", 0.1)
+
+        joined = "\n".join(logs)
+        self.assertIn("VAD 完成：共 3 段，有效语音 03:00", joined)
+        self.assertIn("2/3 段（67%，第 1 批", joined)
+        self.assertIn("3/3 段（100%，第 2 批", joined)
+        self.assertIn("标点恢复完成", joined)
+        self.assertIn("说话人聚类完成", joined)
+        self.assertNotIn("\r", joined)
+
+    def test_resolve_cpu_threads_cap_and_override(self) -> None:
+        env_clean = dict(os.environ)
+        env_clean.pop("ZH_TRANSCRIBE_THREADS", None)
+        with (
+            mock.patch.dict(os.environ, env_clean, clear=True),
+            mock.patch("zh_transcribe.engine.sys.platform", "darwin"),
+        ):
+            self.assertEqual(_resolve_cpu_threads(10, "mps"), 2)
+            self.assertEqual(_resolve_cpu_threads(4, "cpu"), 2)
+            self.assertEqual(_resolve_cpu_threads(1, "mps"), 1)
+        with (
+            mock.patch.dict(os.environ, {"ZH_TRANSCRIBE_THREADS": "6"}, clear=False),
+            mock.patch("zh_transcribe.engine.sys.platform", "darwin"),
+        ):
+            self.assertEqual(_resolve_cpu_threads(10, "mps"), 6)
+        with (
+            mock.patch.dict(os.environ, {"ZH_TRANSCRIBE_THREADS": "invalid"}, clear=False),
+            mock.patch("zh_transcribe.engine.sys.platform", "darwin"),
+        ):
+            self.assertEqual(_resolve_cpu_threads(10, "mps"), 2)
 
 
 if __name__ == "__main__":
